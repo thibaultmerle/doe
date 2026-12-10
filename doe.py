@@ -48,7 +48,8 @@ from scipy.optimize import curve_fit, leastsq
 
 #Default parameters
 VERSION = 2.7 # DOE version
-TYP = 'max'   # Kind of detection (min for absorption spectrum, max for cross-correlation function)
+TYP = 'max'        # Kind of detection (min for absorption spectrum/inverted CCF, max for cross-correlation function)
+XAXIS = 'velocity' # Abscissa type ('velocity' in km/s or 'wavelength' in Å)
 THRES0 = 0.3  # Default threshold on the CCF (in % of the full amplitude)
 THRES2 = 0.1  # Default threshold on the 2nd derivative (in % of the full amplitude)
 PLT = False
@@ -284,9 +285,9 @@ def load_fits(finp, extn, verb):
 
     return x, y
 
-def load_data(ifn, typ, ext_number, verb):
+def load_data(ifn, typ, ext_number, verb, xaxis=XAXIS):
     """
-    Load data from FITS, NPY, or TXT file and perform initial preprocessing based on TYP.
+    Load data from FITS, NPY, or TXT file and perform initial preprocessing based on TYP and XAXIS.
     """
     if ifn.endswith('.fits') or ifn.endswith('.fit'):
         x_inp, f_inp = load_fits(ifn, ext_number, verb)
@@ -299,9 +300,8 @@ def load_data(ifn, typ, ext_number, verb):
     # Reverse the input data to detect only maxima
     if typ == 'min':
         f_inp = 1 - f_inp
-        unit = 'Å'
-    else:
-        unit = 'km/s'
+
+    unit = 'Å' if xaxis == 'wavelength' else 'km/s'
 
     # Remove absolute very high value probably coming from badly formatted input data
     idx, = np.where(abs(f_inp) < 1.e30)
@@ -401,13 +401,13 @@ def fit_components(x, f, x0, f0, xp_sel, fp_sel, wp, model_fit, nc, comptol, np_
         elif model_fit == "Voigtian":
             npar = 4
             guess = zip(xp_sel, wp, wp, fp_sel)
-            lbounds = zip(xp_sel - comptol, -np.inf * wp, -np.inf * wp, -np.inf * fp_sel)
+            lbounds = zip(xp_sel - comptol, 1e-6 * np.ones(wp.size), 0 * wp, -np.inf * fp_sel)
             ubounds = zip(xp_sel + comptol, +np.inf * wp, +np.inf * wp, +np.inf * fp_sel)
         elif model_fit == "rotational":
             npar = 4
             guess = zip(xp_sel, 0.6 * np.ones(wp.size), wp, fp_sel)
-            lbounds = zip(xp_sel - comptol, -np.inf * wp, -np.inf * wp, -np.inf * fp_sel)
-            ubounds = zip(xp_sel + comptol, +np.inf * wp, +np.inf * wp, +np.inf * fp_sel)
+            lbounds = zip(xp_sel - comptol, 0 * np.ones(wp.size), 1e-6 * np.ones(wp.size), -np.inf * fp_sel)
+            ubounds = zip(xp_sel + comptol, 1.0 * np.ones(wp.size), +np.inf * wp, +np.inf * fp_sel)
 
     elif nc > 0:
         vguess = [x[np.argmax(f)] + i * 15 for i in range(nc)]
@@ -417,12 +417,18 @@ def fit_components(x, f, x0, f0, xp_sel, fp_sel, wp, model_fit, nc, comptol, np_
             guess = zip(vguess, nc * [5.], fguess)
             lbounds = zip(vguess - comptol * np.ones(nc), 0 * np.ones(nc), 0 * np.ones(nc))
             ubounds = zip(vguess + comptol * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc))
-        elif model_fit in ["Voigtian", "rotational"]:
+        elif model_fit == "Voigtian":
+            npar = 4
+            vguess = [x[np.argmax(f)] + i * 3 for i in range(nc)]
+            guess = zip(vguess, nc * [5.], nc * [5.], fguess)
+            lbounds = zip(vguess - comptol * np.ones(nc), 1e-6 * np.ones(nc), 0 * np.ones(nc), -np.inf * np.ones(nc))
+            ubounds = zip(vguess + comptol * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc))
+        elif model_fit == "rotational":
             npar = 4
             vguess = [x[np.argmax(f)] + i * 3 for i in range(nc)]
             guess = zip(vguess, nc * [0.6], nc * [5.], fguess)
-            lbounds = zip(vguess - comptol * np.ones(nc), -np.inf * np.ones(nc), 0 * np.ones(nc), -np.inf * np.ones(nc))
-            ubounds = zip(vguess + comptol * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc))
+            lbounds = zip(vguess - comptol * np.ones(nc), 0 * np.ones(nc), 1e-6 * np.ones(nc), -np.inf * np.ones(nc))
+            ubounds = zip(vguess + comptol * np.ones(nc), 1.0 * np.ones(nc), +np.inf * np.ones(nc), +np.inf * np.ones(nc))
     else:
         return None
 
@@ -443,7 +449,7 @@ def fit_components(x, f, x0, f0, xp_sel, fp_sel, wp, model_fit, nc, comptol, np_
         m = np.zeros(len(x), dtype=bool)
         for xp, exp in zip(xp_sel, fp_sel): # We don't use exp (xp_sel_err) here technically in original code
             i = np.argmin(abs(x - xp))
-            m[i - np_points : i + np_points + 1] = True
+            m[max(0, i - np_points) : min(len(x), i + np_points + 1)] = True
         xfit = x[m]
         ffit = f[m]
     else:
@@ -563,7 +569,7 @@ def save_outputs(ofn1, ofn2, xp_sel, xp_sel_err, fp_sel, wp, xwmin, xwmax, sigma
     if not no_output2:
         np.savetxt(ofn2, list(zip(x, f, gf, ggf, gggf)), fmt='%10.3f %10.3e %10.3e %10.3e %10.3e', header='x f gf ggf gggf')
 
-def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf, ggf, gggf, n_interp, one_pass, count, nc, typ, xp_tot, xp_sel, xp_sel_err, wp, xw, fit_res, leastsq_flag, n_points, lab, np_max, xmin, xmax, ymin, ymax, pure_der_flag, ofn3, plt_mode):
+def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf, ggf, gggf, n_interp, one_pass, count, nc, typ, xaxis, xp_tot, xp_sel, xp_sel_err, wp, xw, fit_res, leastsq_flag, n_points, lab, np_max, xmin, xmax, ymin, ymax, pure_der_flag, ofn3, plt_mode):
     """
     Generate and save (or display) the diagnostic control plot.
     """
@@ -587,60 +593,56 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
         for j in xp_tot:
             i.axvline(x=j, ls='solid', color='0.95', lw=0.2)
 
-    if typ == 'max':
-        plt1.plot(x0, f0, '-', lw=1, color='0.50', label='original')
-        plt1.plot(x, f, 'ko', ms=1.5, label='selection')
-        
-        if fit_res:
-            mmf = fit_res['mmf']
-            popt = fit_res['popt']
-            model_fit = fit_res['model_name']
-            
-            plt1.plot(x0, mmf(x0, *popt), 'b-', label=model_fit + ' fit')
-            
-            npeaks = nc if nc else xp_sel.size
-            if npeaks > 1:
-                mu_mmf = fit_res['mu_mmf']
-                n_mmf = fit_res['n_mmf']
-                c_mmf = fit_res['c_mmf']
-                
-                if model_fit == 'Gaussian':
-                    for mu, sig, n, offset in zip(mu_mmf, fit_res['sig_mmf'], n_mmf, c_mmf * np.ones(wp.size)):
-                        ytemp = n * np.exp(-(x0 - mu)**2 / (2 * sig**2)) + offset
-                        plt1.plot(x0, ytemp, '-b', lw=1, alpha=0.3)
-                elif model_fit == 'Lorentzian':
-                    for mu, gam, n, offset in zip(mu_mmf, fit_res['sig_mmf'], n_mmf, c_mmf * np.ones(wp.size)):
-                        ytemp = n * gam / np.pi / ((x0 - mu)**2 + gam**2) + offset
-                        plt1.plot(x0, ytemp, '-b', lw=1, alpha=0.3)
-                elif model_fit == 'Voigtian':
-                    for mu, sig, gam, n, offset in zip(mu_mmf, fit_res['alp_mmf'], fit_res['gam_mmf'], n_mmf, c_mmf * np.ones(wp.size)):
-                        ytemp = n * np.real(special.wofz(((x0 - mu) + 1j * gam) / sig / np.sqrt(2))) + offset
-                        plt1.plot(x0, ytemp, '-b', lw=1, alpha=0.3)
-                elif model_fit == 'rotational':
-                    for mu, eps, vr, n, offset in zip(mu_mmf, fit_res['eps_mmf'], fit_res['vr_mmf'], n_mmf, c_mmf * np.ones(wp.size)):
-                        xx = ((x0 - mu) / vr)**2
-                        r0 = (2 + (np.pi / 2 - 2) * eps) / (np.pi * vr * (1 - eps / 3))
-                        xx[abs(xx) > 1] = 1
-                        ytemp = n / r0 * (2 * (1 - eps) * (1 - xx)**0.5 + 0.5 * np.pi * eps * (1 - xx)) / (np.pi * vr * (1 - eps / 3.))
-                        plt1.plot(x0, ytemp, '-b', lw=1, alpha=0.3)
+    to_plot = (lambda y: 1 - y) if typ == 'min' else (lambda y: y)
 
-            if leastsq_flag and fit_res.get('popt2') is not None:
-                popt2 = fit_res['popt2']
-                if not np.any(np.isnan(popt2)):
-                    fit2 = gmm(x, *popt2)
-                    plt1.plot(x, fit2, 'g-', label='Gaussian fit (leastsq)')
-            if n_points:
-                plt1.plot(fit_res['xfit'], fit_res['ffit'], '.r', label='Used in the fit')
+    plt1.plot(x0, to_plot(f0), '-', lw=1, color='0.50', label='original')
+    plt1.plot(x, to_plot(f), 'ko', ms=1.5, label='selection')
 
-        plt1.axhline(y=thres0 * np.ptp(f0) + min(f0), ls='solid', color='r', lw=0.5)
+    if fit_res:
+        mmf = fit_res['mmf']
+        popt = fit_res['popt']
+        model_fit = fit_res['model_name']
 
-    elif typ == 'min':
-        plt1.plot(x0, 1 - f0, '-', lw=1, color='0.50', label='original')
-        plt1.plot(x, 1 - f, 'ko', ms=1.5, label='selection')
-        if fit_res:
-             plt1.plot(x, 1 - fit_res['mmf'](x, *fit_res['popt']), 'b-', label=fit_res['model_name'] + ' fit')
+        plt1.plot(x0, to_plot(mmf(x0, *popt)), 'b-', label=model_fit + ' fit')
+
+        npeaks = nc if nc else xp_sel.size
+        if npeaks > 1:
+            mu_mmf = fit_res['mu_mmf']
+            n_mmf = fit_res['n_mmf']
+            c_mmf = fit_res['c_mmf']
+
+            if model_fit == 'Gaussian':
+                for mu, sig, n in zip(mu_mmf, fit_res['sig_mmf'], n_mmf):
+                    ytemp = n * np.exp(-0.5 * ((x0 - mu) / sig)**2) + c_mmf
+                    plt1.plot(x0, to_plot(ytemp), '-b', lw=1, alpha=0.3)
+            elif model_fit == 'Lorentzian':
+                for mu, gam, n in zip(mu_mmf, fit_res['sig_mmf'], n_mmf):
+                    ytemp = n * gam / np.pi / ((x0 - mu)**2 + gam**2) + c_mmf
+                    plt1.plot(x0, to_plot(ytemp), '-b', lw=1, alpha=0.3)
+            elif model_fit == 'Voigtian':
+                for mu, alp, gam, n in zip(mu_mmf, fit_res['alp_mmf'], fit_res['gam_mmf'], n_mmf):
+                    sig = alp / np.sqrt(2 * np.log(2))
+                    ytemp = n * np.real(special.wofz(((x0 - mu) + 1j * gam) / sig / np.sqrt(2))) + c_mmf
+                    plt1.plot(x0, to_plot(ytemp), '-b', lw=1, alpha=0.3)
+            elif model_fit == 'rotational':
+                for mu, eps, vr, n in zip(mu_mmf, fit_res['eps_mmf'], fit_res['vr_mmf'], n_mmf):
+                    xx = ((x0 - mu) / vr)**2
+                    r0 = (2 + (np.pi / 2 - 2) * eps) / (np.pi * vr * (1 - eps / 3))
+                    xx[abs(xx) > 1] = 1
+                    ytemp = n / r0 * (2 * (1 - eps) * (1 - xx)**0.5 + 0.5 * np.pi * eps * (1 - xx)) / (np.pi * vr * (1 - eps / 3.)) + c_mmf
+                    plt1.plot(x0, to_plot(ytemp), '-b', lw=1, alpha=0.3)
+
+        if leastsq_flag and fit_res.get('popt2') is not None:
+            popt2 = fit_res['popt2']
+            if not np.any(np.isnan(popt2)):
+                fit2 = gmm(x, *popt2)
+                plt1.plot(x, to_plot(fit2), 'g-', label='Gaussian fit (leastsq)')
+        if n_points:
+            plt1.plot(fit_res['xfit'], to_plot(fit_res['ffit']), '.r', label='Used in the fit')
+
+    if typ == 'min':
         plt1.axhline(y=1, ls='dotted', color='0.00', alpha=0.4, lw=0.5)
-        plt1.axhline(y=1 - (thres0 * np.ptp(f0) + min(f0)), ls='solid', color='r', lw=0.5)
+    plt1.axhline(y=to_plot(thres0 * np.ptp(f0) + min(f0)), ls='solid', color='r', lw=0.5)
 
     if lab:
         plt1.set_title(lab, fontsize=15)
@@ -656,9 +658,9 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
 
     plt4.plot(x, gggf, 'k-o', ms=1.5, label='3rd smoothed')
 
-    if typ == 'max':
+    if xaxis == 'velocity':
         plt4.set_xlabel('$v$ [km/s]', size=15)
-    elif typ == 'min':
+    elif xaxis == 'wavelength':
         plt4.set_xlabel('$\\lambda$ [Å]', size=15)
 
     if pure_der_flag:
@@ -696,25 +698,32 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
     elif xmax and not xmin:
         plt1.set_xlim([-xmax, xmax])
     else:
-        if typ == 'max':
+        if xaxis == 'velocity':
             plt1.set_xlim([min(x) - 1.6 * Dx, max(x) + 1.6 * Dx])
         else:
             plt1.set_xlim([min(x), max(x)])
 
-    if ymin and ymax:
-        plt1.set_ylim([ymin, ymax])
-    elif ymin and not ymax:
-        plt1.set_ylim([ymin, max(f)])
-    elif ymax and not ymin:
-        plt1.set_ylim([min(f), ymax])
+    y_plot = 1 - f0 if typ == 'min' else f0
+    x_lo, x_hi = plt1.get_xlim()
+    in_xlim = (x0 >= x_lo) & (x0 <= x_hi)
+    y_vis = y_plot[in_xlim] if np.any(in_xlim) else y_plot
+    y_span = np.ptp(y_vis)
+    y_margin = 0.1 * y_span if y_span > 0 else 0.1
+    auto_ymin = np.min(y_vis) - y_margin
+    auto_ymax = np.max(y_vis) + y_margin
+
+    y_lo = ymin if ymin is not None else auto_ymin
+    y_hi = ymax if ymax is not None else auto_ymax
+    plt1.set_ylim([y_lo, y_hi])
 
     if xp_sel.size > np_max:
         plt4.text(0.05, 0.1, str(xp_sel.size) + ' components', transform=plt1.transAxes)
     else:
+        sym = '\\lambda' if xaxis == 'wavelength' else 'v'
         for ind, (itm1, itm2) in enumerate(zip(xp_sel[:np_max], xp_sel_err[:np_max])):
-            textv = '$v_{}$ = {:7.3f} \u00B1 {:.3f} km/s'.format(ind + 1, itm1, itm2)
+            textv = '${}_{}$ = {:7.3f} \u00B1 {:.3f} {}'.format(sym, ind + 1, itm1, itm2, unit)
             try:
-                textw = '$w_{}$ = {:7.3f} km/s'.format(ind + 1, wp[ind])
+                textw = '$w_{}$ = {:7.3f} {}'.format(ind + 1, wp[ind], unit)
             except IndexError:
                 pass
             ycord = 0.8 - ind / 6.
@@ -738,7 +747,7 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
                     width = fit_res['vr_mmf'][ind] if ind < len(fit_res['vr_mmf']) else 0
                 
                 try:
-                    textv_gf = '$v_{}$={:7.3f}\u00B1{:.3f} ($w_{}$={:.3f}) km/s'.format(ind + 1, mu_mmf[ind], mu_mmf_err[ind], ind + 1, width)
+                    textv_gf = '${}_{}$={:7.3f}\u00B1{:.3f} ($w_{}$={:.3f}) {}'.format(sym, ind + 1, mu_mmf[ind], mu_mmf_err[ind], ind + 1, width, unit)
                     ycord = 0.8 - ind / 6.
                     plt1.text(0.02, ycord, textv_gf, transform=plt1.transAxes, color='blue', fontsize=9)
                 except IndexError:
@@ -748,7 +757,7 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
                     try:
                         mu_gmm2 = fit_res['popt2'][1::3]
                         mu_gmm_err2 = fit_res['perr2'][1::3]
-                        textv_gf2 = '$v_{}$={:7.3f}\u00B1{:.3f} km/s'.format(ind + 1, mu_gmm2[ind], mu_gmm_err2[ind])
+                        textv_gf2 = '${}_{}$={:7.3f}\u00B1{:.3f} {}'.format(sym, ind + 1, mu_gmm2[ind], mu_gmm_err2[ind], unit)
                         ycord2 = 0.4 - ind / 6.
                         plt1.text(0.02, ycord2, textv_gf2, transform=plt1.transAxes, color='green', fontsize=9)
                     except IndexError:
@@ -762,7 +771,7 @@ def plot_control_panel(ifn, thres0, thres2, sigma, unit, x_inp, x, f, x0, f0, gf
     elif plt_mode == 1:
         plt.draw()
 
-def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, NO_OUTPUTS=False, NO_OUTPUT2=False, THRES0=THRES0, THRES2=THRES2, SIGMA0=None, N=None, N_OFFSET=N_OFFSET, ONE_PASS=False, COMPTOL=20, Gaussian_FIT=False, Lorentzian_FIT=False, Voigtian_FIT=False, ROTATIONAL_FIT=False, NC=0, NP=0, XMIN=None, XMAX=None, YMIN=None, YMAX=None, NOT=False, LAB=None, PURE_DER=False):
+def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', XAXIS=XAXIS, PLT=None, EXT_NUMBER=0, NO_OUTPUTS=False, NO_OUTPUT2=False, THRES0=THRES0, THRES2=THRES2, SIGMA0=None, N=None, N_OFFSET=N_OFFSET, ONE_PASS=False, COMPTOL=20, Gaussian_FIT=False, Lorentzian_FIT=False, Voigtian_FIT=False, ROTATIONAL_FIT=False, NC=0, NP=0, XMIN=None, XMAX=None, YMIN=None, YMAX=None, NOT=False, LAB=None, PURE_DER=False):
     
     # 1. Initialization and Fitting Model Selection
     if Gaussian_FIT: MODEL_FIT = "Gaussian"
@@ -774,9 +783,13 @@ def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, 
     if TYP not in ('min', 'max'):
         print('The type option -t accepts only "min" or "max" values.')
         sys.exit(1)
+
+    if XAXIS not in ('velocity', 'wavelength'):
+        print('The x-axis option -x accepts only "velocity" or "wavelength" values.')
+        sys.exit(1)
   
     # 2. Data Loading and Initial Processing
-    x0, f0, unit = load_data(IFN, TYP, EXT_NUMBER, BLA)
+    x0, f0, unit = load_data(IFN, TYP, EXT_NUMBER, BLA, XAXIS)
     
     # 3. Data Range Selection based on Threshold
     x_sel, f_sel, thres0_abs = select_data_range(x0, f0, THRES0, N_OFFSET)
@@ -788,9 +801,9 @@ def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, 
     Dx = max(x) - min(x) if len(x) > 0 else 0
     
     if not SIGMA0:
-        if TYP == 'max':
+        if XAXIS == 'velocity':
             SIGMA0 = 3 * dx 
-        elif TYP == 'min':
+        elif XAXIS == 'wavelength':
             SIGMA0 = 20 * len(x) / (Dx * 3.e5 / x.mean()) if Dx > 0 else 1.0
 
     # Output file names
@@ -802,6 +815,12 @@ def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, 
     # 5. Iterative Derivative Smoothing and Peak Finding
     count = 0
     SIGMA = SIGMA0
+    xp_sel = np.zeros(0)
+    fp_sel = np.zeros(0)
+    wp = np.zeros(0)
+    xw = np.zeros(0)
+    xwmin = np.zeros(0)
+    xwmax = np.zeros(0)
     
     while True:
         gf, ggf, gggf = compute_smoothed_derivatives(f, SIGMA, dx)
@@ -881,7 +900,7 @@ def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, 
 
     # 8. Fitting Components
     fit_res = None
-    if MODEL_FIT and not NO_OUTPUTS:
+    if MODEL_FIT and (xp_sel.size > 0 or NC > 0):
         fit_res = fit_components(x, f, x0, f0, xp_sel, fp_sel, wp, MODEL_FIT, NC, COMPTOL, NP, LEASTSQ, N)
 
     # 9. Console Output (Verbose Fit Info)
@@ -914,13 +933,13 @@ def run_doe(IFN, VERSION=VERSION, BLA=False, TYP='max', PLT=None, EXT_NUMBER=0, 
 
     # 12. Plotting
     if PLT:
-        plot_control_panel(IFN, THRES0, THRES2, SIGMA, unit, x0, x, f, x0, f0, gf, ggf, gggf, N, ONE_PASS, count, NC, TYP, xp_tot, xp_sel, xp_sel_err, wp, xw, fit_res, LEASTSQ, NP, LAB, NP_MAX, XMIN, XMAX, YMIN, YMAX, PURE_DER, OFN3, PLT)
+        plot_control_panel(IFN, THRES0, THRES2, SIGMA, unit, x0, x, f, x0, f0, gf, ggf, gggf, N, ONE_PASS, count, NC, TYP, XAXIS, xp_tot, xp_sel, xp_sel_err, wp, xw, fit_res, LEASTSQ, NP, LAB, NP_MAX, XMIN, XMAX, YMIN, YMAX, PURE_DER, OFN3, PLT)
 
     # 13. Return Data Dictionary
     xp_fit = (np.array([np.nan]), np.array([np.nan]), np.array([np.nan]), np.array([np.nan]), np.array([np.nan]), np.array([np.nan]))
     if fit_res:
         if MODEL_FIT == 'Gaussian':
-            xp_fit = (fit_res['mu_mmf'], fit_res['mu_mmf_err'], fit_res['sig_mmf'], fit_res['n_mmf'], fit_res['c_mmf'] * np.ones(wp.size))
+            xp_fit = (fit_res['mu_mmf'], fit_res['mu_mmf_err'], fit_res['sig_mmf'], fit_res['n_mmf'], fit_res['c_mmf'] * np.ones(fit_res['mu_mmf'].size))
         elif MODEL_FIT in ["Lorentzian", "Voigtian", 'rotational']:
             print(f'{MODEL_FIT} output setup not yet completely implemented for function return.')
 
@@ -943,6 +962,7 @@ if __name__ == '__main__':
   group1 = parser.add_argument_group('General behaviour')
   group1.add_argument('-v', '--verbose', action='store_true', default=False, help='verbosity')
   group1.add_argument('-t', '--type', default=TYP, help='Extrema to find: min for absorption spectrum, max for cross-correlation function (default = '+TYP+').')
+  group1.add_argument('-x', '--xaxis', choices=['velocity', 'wavelength'], default=XAXIS, help='Abscissa type: velocity (km/s) or wavelength (Å) (default = '+XAXIS+').')
   group1.add_argument('-p', '--plot', action='count', default=None, help='"-p" write a plot, "-pp" and display it.')
   group1.add_argument('-e', '--extension_number', type=int, default=0, help='Input FITS extension number (default: 0)')
   group1.add_argument('-i', '--ignore_outputs', action='store_true', default=False, help='Do not write the outputs *_xp.dat and *_sd.dat') 
@@ -959,9 +979,9 @@ if __name__ == '__main__':
   group4 = parser.add_argument_group('Fitting parameters')
   group4.add_argument('--comptol', type=float, default=20, help='Fit tolerance on x position for each x component in km/s or Å (default: 20).')
   group4.add_argument('-G', '--Gaussian_fit', action='store_true', default=False, help='Fit the detected peaks with Gaussian function and give the velocities fitted on the line command.')
-  group4.add_argument('-L', '--Lorentzian_fit', action='store_true', default=False, help=r'Fit the detected peaks with Lorentzian function and give the velocities fitted on the line command. /!\ only tested with TYP = "max"')
-  group4.add_argument('-V', '--Voigtian_fit', action='store_true', default=False, help=r'Fit the detected peaks with Voigt function and give the velocities fitted on the line command. /!\ only tested with TYP = "max"')
-  group4.add_argument('-R', '--rotational_fit', action='store_true', default=False, help=r'Fit the detected peaks with rotational function and give the velocities fitted on the line command. /!\ only tested with TYP = "max"')
+  group4.add_argument('-L', '--Lorentzian_fit', action='store_true', default=False, help='Fit the detected peaks with Lorentzian function and give the velocities fitted on the line command.')
+  group4.add_argument('-V', '--Voigtian_fit', action='store_true', default=False, help='Fit the detected peaks with Voigt function and give the velocities fitted on the line command.')
+  group4.add_argument('-R', '--rotational_fit', action='store_true', default=False, help='Fit the detected peaks with rotational function and give the velocities fitted on the line command.')
   group4.add_argument('-m', type=int, default=0, help='Number of components to fit (it forces DOE to fit this number of RV components).')
   group4.add_argument('-np', type=int, default=0, help='Number of x points taken around each peak detected.')
   #Optional -- Graphical parameters
@@ -976,7 +996,7 @@ if __name__ == '__main__':
   
   args = parser.parse_args()
   
-  res = run_doe(args.ifn, VERSION=VERSION, BLA=args.verbose, TYP=args.type, PLT=args.plot, EXT_NUMBER=args.extension_number, NO_OUTPUTS=args.ignore_outputs, NO_OUTPUT2=args.ignore_output2,\
+  res = run_doe(args.ifn, VERSION=VERSION, BLA=args.verbose, TYP=args.type, XAXIS=args.xaxis, PLT=args.plot, EXT_NUMBER=args.extension_number, NO_OUTPUTS=args.ignore_outputs, NO_OUTPUT2=args.ignore_output2,\
                 THRES0=args.thres0, THRES2=args.thres2, SIGMA0=args.sigma, N=args.n, N_OFFSET=args.n_offset, ONE_PASS=args.one_pass,\
                 COMPTOL=args.comptol, Gaussian_FIT=args.Gaussian_fit, Lorentzian_FIT=args.Lorentzian_fit, Voigtian_FIT=args.Voigtian_fit, ROTATIONAL_FIT=args.rotational_fit, NC=args.m, NP=args.np,\
                 XMIN=args.xmin, XMAX=args.xmax, YMIN=args.ymin, YMAX=args.ymax, NOT=args.no_title, LAB=args.label, PURE_DER=args.pure_derivative)
